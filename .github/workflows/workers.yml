@@ -7,7 +7,11 @@ permissions:
   contents: read
 jobs:
   compare:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
       BLOOD_TOOLCHAIN: 0.0.25
@@ -24,7 +28,12 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/blood.sh" https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh
           sh "$RUNNER_TEMP/blood.sh" --version 0.0.25
           export PATH="$HOME/.blood/bin:$PATH"
-          brew install wrk
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y wrk
+          else
+            brew install wrk
+          fi
           blood pkg fetch
           mkdir -p bench/dist
           git worktree add --detach "$RUNNER_TEMP/base" df63ca43a578967bf6e4227321d16d0eda8e6b8b
