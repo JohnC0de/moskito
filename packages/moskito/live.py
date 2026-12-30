@@ -669,9 +669,9 @@ def main():
         modes = [(suite, backend, 2, 0, signal.SIGTERM), (suite, backend, 1, 0, signal.SIGINT),
                  (suite, backend, 2, 3, signal.SIGINT), (suite, backend, 1, 3, signal.SIGTERM),
                  (typed, backend, 1, 0, signal.SIGTERM), (typed, backend, 2, 4, signal.SIGINT),
-                 (drain, backend, 1, 1, signal.SIGTERM)]
+                 (suite, backend, 1, 16, signal.SIGTERM), (drain, backend, 1, 1, signal.SIGTERM)]
         with concurrent.futures.ThreadPoolExecutor() as pool:
-            runs = [(m, pool.submit(m[0], exe, 9221 + i, *m[1:])) for i, m in enumerate(modes)]
+            runs = [(m, pool.submit(m[0], exe, int(os.getenv("MOSKITO_TEST_PORT", "9221")) + i, *m[1:])) for i, m in enumerate(modes)]
         for mode, run in runs:
             print("passed" if run.exception() is None else "FAILED", mode[0].__name__, *mode[1:4])
         for _, run in runs:

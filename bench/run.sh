@@ -2,6 +2,7 @@
 # Compares servers on one JSON route (`GET /posts/{id}`). On Linux, each server runs alone on core 0
 # and wrk on cores 1 and 2. On macOS, servers and wrk share loopback (use ROUNDS=5 for medians).
 # Needs wrk, cargo, node, bun (1.5 or later for Hyper and Elysia), and optionally go.
+# workers: compare dist/base and dist/bench (both default workers) with dist/bench-elysia.
 # Usage: bench/run.sh [build], then bench/run.sh
 set -eu
 cd "$(dirname "$0")"
@@ -38,17 +39,17 @@ cpu_us() {
 }
 
 run_server() {
-    if [ "$os" = Linux ]; then exec taskset -c 0 "$@"; else exec "$@"; fi
+    if [ "$os" = Linux ]; then exec taskset -c "${SERVER_CPU:-0}" "$@"; else exec "$@"; fi
 }
 
 run_wrk() {
-    if [ "$os" = Linux ]; then taskset -c 1,2 wrk "$@"; else wrk "$@"; fi
+    if [ "$os" = Linux ]; then taskset -c "${CLIENT_CPUS:-1,2}" wrk "$@"; else wrk "$@"; fi
 }
 
 measure() { # name command..
     name=$1; shift; port=$((port + 1))
     run_server "$@" "$port" >/dev/null 2>&1 & pid=$!
-    until curl -sf "http://127.0.0.1:$port/posts/7" | grep -q '"id":7,"title":"Hello from the benchmark","published":true'; do sleep 0.05; done
+    until curl -sf "http://127.0.0.1:$port/posts/7" | grep -q '"id":7,"title":"Hello from the benchmark","published":true'; do kill -0 "$pid"; sleep 0.05; done
     run_wrk -t2 -c64 -d1s -s requests.lua "http://127.0.0.1:$port" >/dev/null
     for c in 64 1000; do
         before=$(cpu_us "$pid")
@@ -63,6 +64,12 @@ measure() { # name command..
 }
 
 for _ in $(seq "$rounds"); do
+    if [ "${1:-}" = workers ]; then
+        measure "Upstream" dist/base serve
+        measure "Fork" dist/bench serve
+        measure "Elysia 2 (Bun AoT)" dist/bench-elysia
+        continue
+    fi
     measure "Moskito (inline)" dist/bench net
     measure "Blood http.serve" dist/bench blood
     measure "Rust axum" axum/target/release/bench-axum
@@ -90,7 +97,7 @@ rows = {}
 for line in open(sys.argv[1]):
     name, c, rps, p99, cpu, bad = line.rstrip('\n').split('|')
     rows.setdefault(name, {}).setdefault(int(c), []).append((float(rps), float(p99), float(cpu)))
-    if bad: print(name, c, bad)
+    if bad: sys.exit(f"{name} {c}: {bad}")
 print('| | Requests/s, 64 connections | 1000 connections | Slowest 1%, 1000 connections | CPU per request |\n| --- | ---: | ---: | ---: | ---: |')
 mid = lambda name, c, i: statistics.median(r[i] for r in rows[name][c])
 for name in sorted(rows, key=lambda n: -mid(n, 64, 0)):

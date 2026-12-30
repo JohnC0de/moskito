@@ -145,7 +145,7 @@ priv fn drop_pipe(move p: Option<Pipe>) {
 priv fn hungry(c: Conn) -> bool { if c.pipe is .Some(p) { !c.decoder.whole && p.body.len() < PIECES } else { false } }
 
 /// Gives the request whose head is at the start of `c.rx` to a worker, unless the queue is full.
-priv fn open(mut c: Conn, mut e: Env, jobs: std.sync.Channel<Job>, id: u64) -> bool {
+priv fn open(mut c: Conn, mut e: Env, jobs: Jobs, id: u64) -> bool {
     let d = c.decoder.head
     // Without chunks only the end of the connection can end a reply of unknown length.
     if d.old { c.decoder.head.close = true }
@@ -154,7 +154,7 @@ priv fn open(mut c: Conn, mut e: Env, jobs: std.sync.Channel<Job>, id: u64) -> b
     let parts = std.sync.Channel.new<std.bytes.Bytes>(PIECES)
     let body = std.sync.Channel.unbounded<std.bytes.Bytes>()
     let io = Exchange { parts: parts.sink(), body: body.with_receiver(|r: std.sync.Receiver<std.bytes.Bytes>| { r.share() }), to: share_outbox(e.out), id, head: c.decoder.head }
-    if jobs.try_send(.Stream { head, io }) is .Err(back) {
+    if enqueue(jobs, .Stream { head, io }) is .Err(back) {
         match move back { .Full { item } | .Closed { item } => drop_job(move item) }
         drop_pipe(.Some(Pipe { parts, body }))
         return false

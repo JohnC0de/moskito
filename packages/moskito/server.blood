@@ -91,7 +91,7 @@ priv linear struct Loop {
 }
 
 /// `peers` brings the reactors that have no listener to the one that accepts for them.
-priv struct Shared { stop: std.sync.Atomic<u64>, open: std.sync.Atomic<u64>, jobs: std.sync.Channel<Job>, peers: std.sync.Channel<Outbox> }
+priv struct Shared { stop: std.sync.Atomic<u64>, open: std.sync.Atomic<u64>, jobs: Jobs, peers: std.sync.Channel<Outbox> }
 
 priv fn tick(mut e: Env, stop: bool) needs { std.sys.Clock } {
     let t = std.sys.Clock.wall()
@@ -296,7 +296,8 @@ priv fn flushed(mut c: Conn, mut e: Env, shared: Shared, id: u64) needs { Handle
 /// Handles a note from another thread. Returns the connection to look after.
 priv fn heed(mut l: Loop, shared: Shared, move n: Note) -> Option<u64> needs { Handler, std.sys.Net } {
     match move n {
-        .Answer { work } => {
+        .Answer { work: slot } => {
+            let work = slot.take()
             let i = work.id
             if !l.slots[i].busy { return .None } // Late answer after drain expiry.
             finish(mut l.slots[i], mut l.env, shared, move work)
@@ -387,7 +388,7 @@ pub fn serve(addr: std.sys.SocketAddr, options: Options = Options {})
     defer signals.close() ?? ()
     let listeners = listen(addr, options.threads)?
     let shared = Shared {
-        stop: std.sync.Atomic.new(0u64), open: std.sync.Atomic.new(0u64), jobs: std.sync.Channel.new<Job>(options.queue),
+        stop: std.sync.Atomic.new(0u64), open: std.sync.Atomic.new(0u64), jobs: Jobs { queue: std.sync.Channel.new<Job>(options.queue), ready: std.sync.Channel.new<bool>(1) },
         peers: std.sync.Channel.unbounded<Outbox>(),
     }
     defer free_shared(move shared)
@@ -416,7 +417,7 @@ pub fn serve(addr: std.sys.SocketAddr, options: Options = Options {})
         // No reactor can deliver more replies. Cancel only this server's scope, then
         // wake idle workers and wait for running handlers before releasing their layers.
         std.tasks.scope_token().cancel()
-        shared.jobs.close()
+        shared.jobs.ready.close()
         for task in move workers { task.join_ok() }
     }
     if failure is .Some(e) { fail e }
@@ -425,7 +426,9 @@ pub fn serve(addr: std.sys.SocketAddr, options: Options = Options {})
 priv fn free_shared(move s: Shared) {
     let Shared { jobs, peers, .. } = move s
     peers.close_drain(|move o: Outbox| { drop_outbox(move o) })
-    jobs.close_drain(|move j: Job| { drop_job(move j) })
+    let Jobs { queue, ready } = move jobs
+    ready.release()
+    queue.close_drain(|move j: Job| { drop_job(move j) })
 }
 
 priv fn cleanup(move l: Loop) needs { std.sys.Net } {

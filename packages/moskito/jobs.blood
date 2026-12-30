@@ -10,11 +10,11 @@ priv struct Work {
 }
 
 /// What a worker does next.
-priv linear enum Job { Call { work: Work, to: Outbox }, Stream { head: std.bytes.Bytes, io: Exchange } }
+priv linear enum Job { Call { work: Box<Work>, to: Outbox }, Stream { head: std.bytes.Bytes, io: Exchange } }
 
 /// What a reactor hears from other threads. `Look` means that a streamed request can go on, and
 /// `Accept` brings a new connection from the reactor that has the listener.
-priv enum Note { Answer { work: Work }, Look { id: u64 }, Accept { fd: i32 } }
+priv enum Note { Answer { work: Box<Work> }, Look { id: u64 }, Accept { fd: i32 } }
 
 priv enum Bell { Ring { u: std.sync.Shared<std.sys.UringWake> }, Poll { p: std.sys.Waker } }
 
@@ -66,12 +66,32 @@ priv fn drop_job(move j: Job) {
     match move j { .Call { to, .. } => drop_outbox(move to), .Stream { io, .. } => io.cancel() }
 }
 
+/// One pending wake per burst. A newly awakened worker passes it on before a handler can block.
+priv struct Jobs { queue: std.sync.Channel<Job>, ready: std.sync.Channel<bool> }
+
+priv fn enqueue(jobs: Jobs, move job: Job) -> Result<(), std.sync.SendError<Job>> {
+    let result = jobs.queue.try_send(move job)
+    if result is .Ok(_) { let _ = jobs.ready.try_send(true) }
+    move result
+}
+
+priv fn dequeue(jobs: Jobs) -> Job fails { std.sync.ChannelClosed } {
+    loop {
+        match move jobs.queue.try_recv() {
+            .Ok(job) => return move job,
+            .Err(_) => (),
+        }
+        let _ = jobs.ready.recv()?
+        if jobs.queue.len() > 1 { let _ = jobs.ready.try_send(true) }
+    }
+}
+
 /// Gives the request at the start of `c.rx` to a worker, unless the queue is full.
-priv fn hand_off(mut c: Conn, e: Env, jobs: std.sync.Channel<Job>, id: u64, used: u64) -> bool {
+priv fn hand_off(mut c: Conn, e: Env, jobs: Jobs, id: u64, used: u64) -> bool {
     let work = Work {
         id, used, rx: std.mem.replace(mut c.rx, std.bytes.Bytes.new()), decoder: std.mem.replace(mut c.decoder, Decoder {}),
     }
-    match jobs.try_send(.Call { work, to: share_outbox(e.out) }) {
+    match enqueue(jobs, .Call { work: Box.new(move work), to: share_outbox(e.out) }) {
         .Ok(_) => { c.busy = true ; true },
         .Err(back) => {
             match move back {
@@ -79,7 +99,7 @@ priv fn hand_off(mut c: Conn, e: Env, jobs: std.sync.Channel<Job>, id: u64, used
                     match move item {
                         .Call { work: w, to } => {
                             drop_outbox(move to)
-                            let Work { rx, decoder, .. } = move w
+                            let Work { rx, decoder, .. } = w.take()
                             c.rx = move rx
                             c.decoder = move decoder
                         },
@@ -93,19 +113,21 @@ priv fn hand_off(mut c: Conn, e: Env, jobs: std.sync.Channel<Job>, id: u64, used
 }
 
 /// Closing a channel leaves buffered jobs readable. Discard them once draining ends.
-priv fn worker(jobs: std.sync.Channel<Job>) needs { Handler } {
+priv fn worker(jobs: Jobs) needs { Handler } {
     let spare = std.bytes.Bytes.new()
     loop {
-        match move (try jobs.recv()) {
+        match move (try dequeue(jobs)) {
             .Ok(job) => {
                 if std.tasks.scope_cancelled() { drop_job(move job) ; break }
                 match move job {
-                    .Call { work, to } => {
+                    .Call { work: slot, to } => {
+                        let work = slot.take()
                         let at = 0u64
                         work.response = call(mut work.rx, mut work.decoder, mut at, work.used, mut spare)
                         work.used = at
                         if spare.cap() > 2 * BATCH { spare = std.bytes.Bytes.new() }
-                        post(to, .Answer { work })
+                        slot.set(move work)
+                        post(to, .Answer { work: slot })
                         drop_outbox(move to)
                     },
                     .Stream { head, io } => {
