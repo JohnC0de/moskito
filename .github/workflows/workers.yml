@@ -1,8 +1,6 @@
 name: Worker comparison
 on:
   workflow_dispatch:
-  push:
-    branches: [worker-bench]
 permissions:
   contents: read
 jobs:
@@ -10,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04]
+        os: [macos-15, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:

@@ -112,8 +112,8 @@ priv fn run_ring(move r: std.sys.Uring, mut listener: i32, move l: Loop, shared:
             room(mut r)?
             if progress(mut r, mut l.slots[i], i + FIRST, mut line) { release(mut l, i, shared) }
         }
-        // Blood's timeout completes after any other CQE, so skip it while flushing queued inline sends.
-        let flush = l.env.cfg.workers == 0 && r.sq_pending_count() != 0 && r.send_inflight() != 0
+        // Blood's timeout completes after any other CQE, so skip it while flushing queued sends.
+        let flush = r.sq_pending_count() != 0 && r.send_inflight() != 0
         if !flush && !timer {
             room(mut r)?
             timer = r.push_timeout(TICK, 1)
